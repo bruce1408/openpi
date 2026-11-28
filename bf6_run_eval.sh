@@ -3,9 +3,9 @@
 # Each GPU loads its own copy of pi05_libero and runs a shard of episodes.
 set -euo pipefail
 
-cd /share_data/bruce/workspace/ai/openpi
+cd "$(dirname "${BASH_SOURCE[0]}")"
 
-export PYTHONPATH="/share_data/bruce/workspace/ai/openpi/third_party/libero${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH="${PWD}/third_party/libero${PYTHONPATH:+:$PYTHONPATH}"
 export XLA_PYTHON_CLIENT_PREALLOCATE=false
 export MUJOCO_GL="${MUJOCO_GL:-egl}"   # if EGL fails: MUJOCO_GL=glx bash bf6_run.sh
 # Shared /tmp/torchinductor_bruce is owned by another user; keep torch.compile cache in $HOME.
@@ -19,15 +19,17 @@ fi
 NUM_GPUS="${NUM_GPUS:-8}"
 SUITE="${SUITE:-libero_spatial}"
 TRIALS="${TRIALS:-50}"
-CHECKPOINT_DIR="${CHECKPOINT_DIR:-/share_data/public/models/openpi/pi05_libero}"
 RUN_TAG="${RUN_TAG:-}"
 BACKEND="${BACKEND:-}"
 FP8_ARTIFACT_DIR="${FP8_ARTIFACT_DIR:-}"
 
-if [[ "${BACKEND}" == "fp8" ]]; then
+if [[ "${BACKEND}" == "fp8" || "${BACKEND}" == "mxfp8" ]]; then
+  CHECKPOINT_DIR="${CHECKPOINT_DIR:-/share_data/public/models/openpi/pi05_libero_pytorch}"
   TRT_ROOT="${TRT_ROOT:-/share_data/bruce/software/TensorRT-11.2.1.2}"
   export LD_LIBRARY_PATH="${TRT_ROOT}/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
   export PYTHONPATH="${PWD}${PYTHONPATH:+:$PYTHONPATH}"
+else
+  CHECKPOINT_DIR="${CHECKPOINT_DIR:-/share_data/public/models/openpi/pi05_libero}"
 fi
 
 EXTRA_ARGS=()
@@ -50,10 +52,16 @@ if [[ ! -x "$PY" ]]; then
   exit 1
 fi
 
+if [[ "${BACKEND}" == "fp8" || "${BACKEND}" == "mxfp8" ]]; then
+  "$PY" -c "import tensorrt"
+fi
+[[ "${NUM_GPUS}" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid NUM_GPUS" >&2; exit 1; }
+
 STAMP="$(date +%Y%m%d_%H%M%S)"
 LOG_DIR="${PWD}/data/libero/logs_${SUITE}${RUN_TAG:+_${RUN_TAG}}_${STAMP}"
 VIDEO_ROOT="${PWD}/data/libero/videos_${SUITE}${RUN_TAG:+_${RUN_TAG}}"
-mkdir -p "${LOG_DIR}"
+mkdir -p "${PWD}/data/libero"
+mkdir "${LOG_DIR}"
 
 echo "[bf6_run] python=$PY"
 echo "[bf6_run] gpus=${NUM_GPUS} suite=${SUITE} trials=${TRIALS}"
@@ -91,28 +99,45 @@ for pid in "${pids[@]}"; do
   fi
 done
 
+if [[ "${fail}" -ne 0 ]]; then
+  echo "[bf6_run] some workers failed; check ${LOG_DIR}/rank*.log" >&2
+  exit 1
+fi
+
 echo "[bf6_run] aggregating results from ${LOG_DIR}"
-"${PY}" - <<PY
-import json, glob, pathlib
-log_dir = pathlib.Path("${LOG_DIR}")
+"${PY}" - "${LOG_DIR}" "${NUM_GPUS}" "${SUITE}" "${TRIALS}" "${CHECKPOINT_DIR}" "${RUN_TAG}" "${BACKEND}" <<'PY'
+import json, os, pathlib, sys
+_, directory, gpu_count, suite, trials, checkpoint, tag, backend = sys.argv
+log_dir = pathlib.Path(directory)
+num_gpus = int(gpu_count)
 files = sorted(log_dir.glob("rank*.json"))
 episodes = successes = 0
 print("shard  episodes  successes  rate")
-for f in files:
+if len(files) != num_gpus:
+    raise ValueError("Missing shard results")
+deployment = None
+for i in range(num_gpus):
+    f = log_dir / f"rank{i}.json"
     d = json.loads(f.read_text())
+    if d["shard_id"] != i or d["episodes"] != d["expected_episodes"]:
+        raise ValueError(f"Incomplete shard: {f}")
+    if i and deployment != d["deployment"]:
+        raise ValueError(f"Inconsistent engine identity: {f}")
+    deployment = d["deployment"]
     episodes += d["episodes"]
     successes += d["successes"]
     print(f"{d['shard_id']:>5}  {d['episodes']:>8}  {d['successes']:>9}  {d['success_rate']:.4f}")
 rate = (successes / episodes) if episodes else 0.0
 summary = {
-    "suite": "${SUITE}",
-    "trials_per_task": ${TRIALS},
-    "num_gpus": ${NUM_GPUS},
-    "checkpoint_dir": "${CHECKPOINT_DIR}",
-    "run_tag": "${RUN_TAG}",
-    "backend": "${BACKEND}",
-    "openpi_fp8_segments": "${OPENPI_FP8_SEGMENTS:-}",
-    "openpi_trt_precision": "${OPENPI_TRT_PRECISION:-}",
+    "suite": suite,
+    "trials_per_task": int(trials),
+    "num_gpus": num_gpus,
+    "checkpoint_dir": checkpoint,
+    "run_tag": tag,
+    "backend": backend or "auto",
+    "openpi_fp8_segments": os.environ.get("OPENPI_FP8_SEGMENTS", ""),
+    "openpi_trt_precision": os.environ.get("OPENPI_TRT_PRECISION", ""),
+    "deployment": deployment,
     "episodes": episodes,
     "successes": successes,
     "success_rate": rate,
@@ -124,8 +149,3 @@ print(f"Total successes: {successes}")
 print(f"Total success rate: {rate:.4f} ({100*rate:.1f}%)")
 print(f"Wrote {log_dir / 'summary.json'}")
 PY
-
-if [[ "${fail}" -ne 0 ]]; then
-  echo "[bf6_run] some workers failed; check ${LOG_DIR}/rank*.log" >&2
-  exit 1
-fi

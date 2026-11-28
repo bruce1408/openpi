@@ -4,7 +4,7 @@
 写出 json / npz，给旁边的 HoloQuant 当**精度尺子**。
 
 ```text
-本目录（OpenPI .venv）  --写出文件-->  Outputs/HoloQuant/pi05_libero/openpi_export_40/
+本目录（OpenPI .venv）  --写出文件-->  Outputs/HoloQuant_Output/pi05_libero/openpi_export_40/
 HoloQuant 的 01 / 02 / 03            --只读文件-->  建静态图、遍历图、调度 NPU 算子
 ```
 
@@ -186,13 +186,13 @@ bash deploy/tensorrt/link_shared_artifacts.sh
 
 ## 4. 产物写到哪里、里面是什么
 
-默认顺序：显式的 `HOLOQUANT_EXPORT_DIR` → 从仓库往上找已存在的 `Outputs/HoloQuant/pi05_libero/openpi_export_40/` → 否则写到仓库内 `outputs/holoquant_export_40/`。
+默认顺序：显式的 `HOLOQUANT_EXPORT_DIR` → 从仓库往上找已存在的 `Outputs/HoloQuant_Output/`（兼容旧目录 `Outputs/HoloQuant/`） → 否则写到仓库内 `outputs/holoquant_export_40/`。
 后缀数字由本次 LIBERO 计划样本数自动生成；例如只选 1 个 suite、`--per-task 1` 时是 `_10`。显式传入 `--out-dir` 或 `HOLOQUANT_EXPORT_DIR` 时，你给的路径会原样使用，不自动追加后缀。
 
-本机若已有共享 `Outputs/HoloQuant`，通常是：
+本机若已有共享 `Outputs/HoloQuant_Output`，通常是：
 
 ```text
-<workspace>/Outputs/HoloQuant/pi05_libero/openpi_export_40/
+<workspace>/Outputs/HoloQuant_Output/pi05_libero/openpi_export_40/
   config.json
   constants.npz
   fp8_amax.json
@@ -230,22 +230,24 @@ conda activate torch212
 cd /share_data/bruce/workspace/Quant_Repo/HoloQuant
 
 # 整网建图（不要加 --smoke，否则只有 1 层）
-python holoq/samples/pi05_npu_sim/pi05_full/01_build_static_graphs.py \
-  --openpi-out /share_data/bruce/workspace/Outputs/HoloQuant/pi05_libero/openpi_export_40
+python holoq/samples/npu_sim_pi05_fp8/01_build_static_graphs.py \
+  --openpi-out /share_data/bruce/workspace/Outputs/HoloQuant_Output/pi05_libero/openpi_export_40
 
 # 遍历图 + 调度自研算子（mixed：量化/SFU 走芯片，乘加走 torch）
-python holoq/samples/pi05_npu_sim/pi05_full/02_run_npu_sim.py \
-  --openpi-out /share_data/bruce/workspace/Outputs/HoloQuant/pi05_libero/openpi_export_40 \
+python holoq/samples/npu_sim_pi05_fp8/02_run_npu_sim.py \
+  --openpi-out /share_data/bruce/workspace/Outputs/HoloQuant_Output/pi05_libero/openpi_export_40 \
   --backend mixed
 
-python holoq/samples/pi05_npu_sim/pi05_full/03_compare.py \
-  --openpi-out /share_data/bruce/workspace/Outputs/HoloQuant/pi05_libero/openpi_export_40 \
+python holoq/samples/npu_sim_pi05_fp8/03_compare.py \
+  --openpi-out /share_data/bruce/workspace/Outputs/HoloQuant_Output/pi05_libero/openpi_export_40 \
   --backend mixed
 ```
 
-`02` 会按目录里有几个 `sample_*.npz` 跑几条（默认 40）。完整命令见 HoloQuant `Docs/npu仿真与π05整网.md` 第 11 节。
+`02` 会按目录里有几个 `sample_*.npz` 跑几条（默认 40）。完整命令见
+`Quant_Repo/HoloQuant/holoq/samples/npu_sim_pi05_fp8/README.md`，以及工作区
+`Docs/NPU数值仿真与算子/npu仿真与π05整网.md`。
 
-`02 --backend ba2701` 乘加也走芯片 MMA 模型，一条样本约 50 分钟（40 条约 33 小时），不要用来扫精度。
+切换到 BA2701 原生 FP8 仿真时，在 `02` 使用 `--backend ba2701 --sfu-impl arm --reuse-thread-pool --attention-schedule`，在 `03` 使用 `--backend ba2701`。本机 ARM SFU、MMA/SFU 各 128 线程的 10 样本对照中，同时启用两个开关后，总耗时减少 25.38%，最终动作逐位一致。完整命令和实测记录见 [HoloQuant FP8 仿真说明](../../../../../../Quant_Repo/HoloQuant/holoq/samples/npu_sim_pi05_fp8/README.md)。
 
 **重新导出后**，`fp8_amax.json` / `config.json` 可能变了：01、02 要重跑。03 会比对 01 记下的指纹，对不上就停下。
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -9,7 +10,7 @@ import torch
 
 
 class TensorRTRunner:
-    def __init__(self, engine_path: Path | str, device: str = "cuda:0") -> None:
+    def __init__(self, engine_path: Path | str, device: str = "cuda:0", *, expected_sha256: str | None = None) -> None:
         if not torch.cuda.is_available():
             raise RuntimeError("TensorRT 需要 CUDA")
         try:
@@ -25,6 +26,8 @@ class TensorRTRunner:
         logger = trt.Logger(trt.Logger.WARNING)
         self.runtime = trt.Runtime(logger)
         engine_bytes = Path(engine_path).read_bytes()
+        if expected_sha256 is not None and hashlib.sha256(engine_bytes).hexdigest() != expected_sha256:
+            raise ValueError(f"Engine digest mismatch: {engine_path}")
         self.engine = self.runtime.deserialize_cuda_engine(engine_bytes)
         if self.engine is None:
             raise RuntimeError(f"无法反序列化 engine: {engine_path}")

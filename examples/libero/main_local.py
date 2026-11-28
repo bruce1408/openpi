@@ -57,9 +57,9 @@ LIBERO_ENV_RESOLUTION = 256
 
 @dataclasses.dataclass
 class Args:
-    # Local openpi checkpoint (bf16 JAX params loaded as bfloat16).
+    # Empty selects the checkpoint for the requested backend.
     config_name: str = "pi05_libero"
-    checkpoint_dir: str = "/share_data/public/models/openpi/pi05_libero"
+    checkpoint_dir: str = ""
 
     resize_size: int = 224
     replan_steps: int = 5
@@ -76,7 +76,7 @@ class Args:
     shard_id: int = 0
     num_shards: int = 1
     results_json: str = ""
-    # auto: jax vs pytorch from checkpoint files. fp8: TensorRT engines + Python leftovers.
+    # auto selects the checkpoint backend. fp8 and mxfp8 use TensorRT segments.
     backend: str = "auto"
     fp8_artifact_dir: str = ""
     # Which TensorRT segments to use. Override with env OPENPI_FP8_SEGMENTS.
@@ -87,6 +87,12 @@ class Args:
 
 def eval_libero(args: Args) -> None:
     np.random.seed(args.seed)
+    if not args.checkpoint_dir:
+        name = "pi05_libero_pytorch" if args.backend in ("fp8", "mxfp8") else "pi05_libero"
+        args.checkpoint_dir = f"/share_data/public/models/openpi/{name}"
+    if args.backend == "mxfp8" and not (pathlib.Path(args.checkpoint_dir) / "model.safetensors").is_file():
+        raise FileNotFoundError(f"MXFP8 requires a PyTorch checkpoint: {args.checkpoint_dir}/model.safetensors")
+    deployment = None
 
     logging.info(
         "Loading local policy: config=%s dir=%s backend=%s",
@@ -107,6 +113,16 @@ def eval_libero(args: Args) -> None:
         artifact = args.fp8_artifact_dir or str(_OPENPI_ROOT / "deploy" / "tensorrt" / "artifacts")
         logging.info("FP8 artifacts: %s", artifact)
         policy = create_fp8_policy(train_cfg, args.checkpoint_dir, artifact)
+    elif args.backend == "mxfp8":
+        if not args.fp8_artifact_dir:
+            raise ValueError("--args.fp8-artifact-dir must contain the three MXFP8 engine directories")
+        if str(_OPENPI_ROOT) not in sys.path:
+            sys.path.insert(0, str(_OPENPI_ROOT))
+        from deploy.tensorrt.runtime.mxfp8_policy import MXFP8ActionSampler
+
+        policy = _policy_config.create_trained_policy(train_cfg, args.checkpoint_dir, pytorch_device="cuda:0")
+        policy._sample_actions = MXFP8ActionSampler(policy._model, args.fp8_artifact_dir, checkpoint_dir=args.checkpoint_dir)
+        deployment = policy._sample_actions.identity
     else:
         policy = _policy_config.create_trained_policy(
             train_cfg,
@@ -216,8 +232,19 @@ def eval_libero(args: Args) -> None:
                         break
                     t += 1
                 except Exception as e:
-                    logging.error("Caught exception: %s", e)
-                    break
+                    if args.results_json:
+                        path = pathlib.Path(args.results_json).with_suffix(".error.json")
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_text(json.dumps({
+                            "status": "error", "suite": args.task_suite_name,
+                            "task_id": task_id, "episode": episode_idx, "step": t,
+                            "completed_episodes": total_episodes, "successes": total_successes,
+                            "backend": args.backend, "deployment": deployment, "error": repr(e),
+                        }, indent=2))
+                    raise RuntimeError(
+                        f"LIBERO execution error: suite={args.task_suite_name}, task={task_id}, "
+                        f"episode={episode_idx}, step={t}"
+                    ) from e
 
             task_episodes += 1
             total_episodes += 1
@@ -255,6 +282,9 @@ def eval_libero(args: Args) -> None:
             "num_shards": args.num_shards,
             "task_suite_name": args.task_suite_name,
             "episodes": total_episodes,
+            "expected_episodes": len(my_jobs),
+            "backend": args.backend,
+            "deployment": deployment,
             "successes": total_successes,
             "success_rate": (float(total_successes) / float(total_episodes) if total_episodes else 0.0),
         }

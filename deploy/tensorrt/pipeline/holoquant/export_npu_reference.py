@@ -5,7 +5,7 @@
 不 import holoq。产物全部是 json / npz，HoloQuant 的 02 / 03 只读文件。
 权重不在这里导出，HoloQuant 的 02 直接读 checkpoint 的 model.safetensors。
 
-产物（默认 ``<workspace>/Outputs/HoloQuant/pi05_libero/openpi_export_40/``）::
+产物（默认 ``<workspace>/Outputs/HoloQuant_Output/pi05_libero/openpi_export_40/``）::
 
     config.json             模型超参：层数、头数、eps、RoPE base、mask 值……
     constants.npz           RoPE 的 inv_freq、时间编码的频率表（编译期常量）
@@ -165,7 +165,7 @@ def find_openpi_root(explicit: Path | None = None) -> Path:
 def default_out_dir(openpi_root: Path, sample_count: int | None = None) -> Path:
     """两边仓库约定的交换目录，不 import HoloQuant。
 
-    顺序：``HOLOQUANT_EXPORT_DIR`` → 沿仓库往上找已存在的 ``Outputs/HoloQuant``
+    顺序：``HOLOQUANT_EXPORT_DIR`` → 沿仓库往上找已存在的 ``Outputs/HoloQuant_Output``（兼容旧目录 HoloQuant）
     → 仓库内 ``outputs/holoquant_export``。
 
     LIBERO 默认路径会追加总样本数（如 ``openpi_export_40``），
@@ -176,9 +176,10 @@ def default_out_dir(openpi_root: Path, sample_count: int | None = None) -> Path:
         return Path(env).expanduser().resolve()
     suffix = f'_{sample_count}' if sample_count is not None else ''
     for ancestor in [openpi_root, *openpi_root.parents]:
-        holo_root = ancestor / 'Outputs' / 'HoloQuant'
-        if holo_root.is_dir():
-            return holo_root / 'pi05_libero' / f'openpi_export{suffix}'
+        for name in ('HoloQuant_Output', 'HoloQuant'):
+            holo_root = ancestor / 'Outputs' / name
+            if holo_root.is_dir():
+                return holo_root / 'pi05_libero' / f'openpi_export{suffix}'
     return (openpi_root / 'outputs' / f'holoquant_export{suffix}').resolve()
 
 
